@@ -73,6 +73,37 @@ def test_tr101_docker_and_ci(make_repo, run_scan):
     assert not any("3.12" in m for m in msgs)
 
 
+@pytest.mark.parametrize(
+    ("minimum", "config"),
+    [
+        ("3.5", '[tool.ruff]\ntarget-version = "py37"'),
+        ("3.8", '[tool.mypy]\npython_version = "3.9"'),
+    ],
+)
+def test_tr101_accepts_tool_floor(make_repo, run_scan, minimum, config):
+    project = f"{PYPROJECT.replace('>=3.10', '>=' + minimum)}\n{config}\n"
+    root = make_repo({"pyproject.toml": project})
+    assert "TL101" not in rule_ids(run_scan(root))
+
+
+@pytest.mark.parametrize(
+    ("minimum", "config", "expected_target"),
+    [
+        ("3.5", '[tool.ruff]\ntarget-version = "py38"', "3.7"),
+        ("3.7", '[tool.mypy]\npython_version = "3.8"', "3.9"),
+        ("3.8", '[tool.mypy]\npython_version = "3.10"', "3.9"),
+        ("3.10", '[tool.ruff]\ntarget-version = "py311"', "3.10"),
+        ("3.10", '[tool.black]\ntarget-version = ["py311"]', "3.10"),
+    ],
+)
+def test_tr101_reports_tool_target_mismatch(make_repo, run_scan, minimum, config, expected_target):
+    project = f"{PYPROJECT.replace('>=3.10', '>=' + minimum)}\n{config}\n"
+    root = make_repo({"pyproject.toml": project})
+    (finding,) = findings_for(run_scan(root), "TL101")
+    assert finding.severity == Severity.LOW
+    assert finding.fix.summary.startswith(f"Select Python {expected_target} ")
+
+
 def test_tr102_node_versions(make_repo, run_scan):
     root = make_repo(
         {

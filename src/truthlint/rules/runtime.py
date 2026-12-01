@@ -13,6 +13,11 @@ from ..parsers.markdown import MarkdownDoc
 from ..parsers.versions import NodeRange, PySpec, fmt_minor, parse_numeric
 from .base import Check, RuleInfo, ev, finding, register
 
+_TOOL_TARGET_FLOORS = {
+    "ruff target-version": (3, 7),
+    "mypy python_version": (3, 9),
+}
+
 TL101 = register(
     RuleInfo(
         "TL101",
@@ -383,20 +388,23 @@ class PythonRuntimeCheck(Check):
                     fix=f"Remove the 'Programming Language :: Python :: {fmt_minor(minor)}' classifier.",
                 )
         for label, minor, path, line in ctx.python.tool_targets:
-            if spec_min and minor > spec_min:
-                yield finding(
-                    TL101,
-                    fingerprint=f"tool|{label}",
-                    message=(
-                        f"{label} is {fmt_minor(minor)} but the project supports Python {fmt_minor(spec_min)}. "
-                        f"Tooling will accept syntax/APIs that break on {fmt_minor(spec_min)}."
-                    ),
-                    evidence=[ev(ctx, path, line, f"{label} = {fmt_minor(minor)}"), ref_ev],
-                    severity=Severity.MEDIUM,
-                    confidence=Confidence.HIGH,
-                    category=Category.BUILD,
-                    fix=f"Set {label} to {fmt_minor(spec_min)} (the lowest supported version).",
-                )
+            floor = _TOOL_TARGET_FLOORS.get(label)
+            if spec_min is None or minor <= spec_min or minor == floor:
+                continue
+            lowest_target = max(spec_min, floor or spec_min)
+            yield finding(
+                TL101,
+                fingerprint=f"tool|{label}",
+                message=(
+                    f"{label} is {fmt_minor(minor)} but the project supports Python {fmt_minor(spec_min)}. "
+                    f"Check whether the configured target can cover Python {fmt_minor(spec_min)}."
+                ),
+                evidence=[ev(ctx, path, line, f"{label} = {fmt_minor(minor)}"), ref_ev],
+                severity=Severity.LOW,
+                confidence=Confidence.HIGH,
+                category=Category.BUILD,
+                fix=f"Select Python {fmt_minor(lowest_target)} for {label}.",
+            )
 
         yield from _drift(ctx, [c for c in exact_claims if spec.allows_minor(c.version)], "Python")
 
