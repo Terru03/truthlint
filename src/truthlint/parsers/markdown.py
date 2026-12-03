@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 _FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})\s*([^\s`{]*)")
 _HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
 _SETEXT = re.compile(r"^ {0,3}(=+|-+)\s*$")
+_MYST_TARGET = re.compile(r"^ {0,3}\(([^()\s]+)\)=\s*$")
+_HEADING_ID = re.compile(r"\s+\{:?\s*(?:\.[^{}\s]+\s+)*#([^{}\s]+)(?:\s+\.[^{}\s]+)*\s*\}\s*$")
 _INLINE_CODE = re.compile(r"(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 _LINK = re.compile(
     r"(!?)\[((?:[^\[\]]|\[[^\]]*\])*)\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
@@ -57,6 +59,7 @@ class MarkdownDoc:
     inline_code: list[InlineCode] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
     prose: list[tuple[int, str]] = field(default_factory=list)
+    explicit_anchors: set[str] = field(default_factory=set)
 
     @property
     def slugs(self) -> set[str]:
@@ -112,6 +115,8 @@ def parse_markdown(text: str, path: str) -> MarkdownDoc:
 
     def add_heading(level: int, raw: str, lineno: int) -> None:
         nonlocal current_heading
+        if heading_id := _HEADING_ID.search(raw):
+            doc.explicit_anchors.add(heading_id.group(1).lower())
         txt = strip_markdown(raw).strip()
         base = slugify(raw)
         count = slug_counts.get(base, 0)
@@ -157,6 +162,9 @@ def parse_markdown(text: str, path: str) -> MarkdownDoc:
         if "<!--" in scan:
             scan = scan.split("<!--", 1)[0]
             in_html_comment = True
+
+        if target := _MYST_TARGET.match(scan):
+            doc.explicit_anchors.add(target.group(1).lower())
 
         hm = _HEADING.match(scan)
         if hm:

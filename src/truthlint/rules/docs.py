@@ -112,14 +112,18 @@ def _close_file(ctx: RepoContext, rel: str) -> str | None:
 def _anchors_for(ctx: RepoContext, path: str) -> set[str] | None:
     for d in ctx.docs:
         if d.path == path:
-            return d.slugs | _html_anchors(d)
+            return _document_anchors(d)
     text = ctx.read(path)
     if text is None or not path.lower().endswith((".md", ".markdown")):
         return None
     from ..parsers.markdown import parse_markdown
 
     d = parse_markdown(text, path)
-    return d.slugs | _html_anchors(d)
+    return _document_anchors(d)
+
+
+def _document_anchors(doc: MarkdownDoc) -> set[str]:
+    return doc.slugs | doc.explicit_anchors | _html_anchors(doc)
 
 
 def _html_anchors(doc: MarkdownDoc) -> set[str]:
@@ -148,10 +152,13 @@ class DocReferenceCheck(Check):
                 continue
             path_part, _, anchor = target.partition("#")
             path_part = unquote(path_part.split("?", 1)[0])
+            # GitHub navigation can add this fragment outside the Markdown content.
+            readme_anchor = anchor.lower() == "readme"
             if not path_part:
-                anchors = doc.slugs | _html_anchors(doc)
+                anchors = _document_anchors(doc)
                 if (
                     anchor
+                    and not readme_anchor
                     and anchor.lower() not in anchors
                     and not anchor.startswith(("L", "user-content-"))
                 ):
@@ -232,7 +239,10 @@ class DocReferenceCheck(Check):
                     edits=edits,
                 )
             elif (
-                anchor and rel.lower().endswith((".md", ".markdown")) and not anchor.startswith("L")
+                anchor
+                and not readme_anchor
+                and rel.lower().endswith((".md", ".markdown"))
+                and not anchor.startswith("L")
             ):
                 anchors = _anchors_for(ctx, rel)
                 if anchors is not None and anchor.lower() not in anchors:

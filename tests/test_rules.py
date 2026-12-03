@@ -348,6 +348,47 @@ def test_tr301_links_and_anchors(make_repo, run_scan):
     assert case_fix.fix.edits and "docs/guide.md" in case_fix.fix.edits[0].new
 
 
+@pytest.mark.parametrize("deep", [False, True])
+def test_tr301_accepts_explicit_markdown_anchors(make_repo, run_scan, deep):
+    root = make_repo(
+        {
+            "README.md": (
+                "# Demo\n\n"
+                "[label](docs/guide.md#my_label) [id](docs/guide.md#custom-id)\n"
+                "[readme](#readme) [guide top](docs/guide.md#readme)\n"
+                "[setext](examples/extra.markdown#setext-id)\n"
+            ),
+            "docs/guide.md": (
+                "# Guide\n\n"
+                "[label](#my_label) [id](#custom-id) [top](#readme)\n\n"
+                "(my_label)=\n## Some section {#custom-id}\n"
+            ),
+            "examples/extra.markdown": "Other section {: #setext-id .note }\n=============\n",
+        }
+    )
+
+    assert findings_for(run_scan(root, deep=deep), "TL301") == []
+
+
+def test_tr301_checks_links_to_missing_anchors_and_files(make_repo, run_scan):
+    root = make_repo(
+        {
+            "README.md": (
+                "# Demo\n\n"
+                "[code label](#code-label) [code id](#code-id)\n"
+                "[hidden id](#hidden-id) [missing](missing.md#readme)\n\n"
+                "```md\n(code-label)=\n## Example {#code-id}\n```\n\n"
+                "<!--\n## Hidden {#hidden-id}\n-->\n"
+            ),
+        }
+    )
+
+    findings = findings_for(run_scan(root), "TL301")
+    assert len(findings) == 4
+    for target in ("#code-label", "#code-id", "#hidden-id", "missing.md"):
+        assert any(target in finding.message for finding in findings)
+
+
 def test_tr302_paths_and_tr303_tree(make_repo, run_scan):
     root = make_repo(
         {
