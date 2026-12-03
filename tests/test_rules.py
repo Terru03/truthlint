@@ -224,6 +224,60 @@ def test_tr205_compose_service(make_repo, run_scan):
     assert "worker" in f.message
 
 
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "compose.override.yml",
+        "compose.override.yaml",
+        "docker-compose.override.yml",
+        "docker-compose.override.yaml",
+    ],
+)
+def test_tr205_default_compose_override(make_repo, run_scan, filename):
+    root = make_repo(
+        {
+            "compose.yaml": "services:\n  web:\n    image: nginx\n",
+            filename: "services:\n  playwright:\n    image: example/playwright\n",
+            "README.md": (
+                "~~~bash\n"
+                "docker compose run playwright\n"
+                "docker compose -f compose.yaml run playwright\n"
+                "~~~\n"
+            ),
+        }
+    )
+
+    (finding,) = findings_for(run_scan(root), "TL205")
+    assert "docker compose -f compose.yaml run playwright" in finding.message
+
+
+def test_tr205_first_default_compose_override_wins(make_repo, run_scan):
+    root = make_repo(
+        {
+            "compose.yaml": "services: {web: {image: nginx}}\n",
+            "compose.override.yml": "services: {preferred: {image: nginx}}\n",
+            "compose.override.yaml": "services: {ignored: {image: nginx}}\n",
+            "README.md": "~~~bash\ndocker compose run preferred\ndocker compose run ignored\n~~~\n",
+        }
+    )
+
+    (finding,) = findings_for(run_scan(root), "TL205")
+    assert "docker compose run ignored" in finding.message
+
+
+def test_tr201_bun_ci_is_builtin(make_repo, run_scan):
+    root = make_repo(
+        {
+            "package.json": '{"name":"x","scripts":{"dev":"vite"}}',
+            "bun.lock": "{}",
+            "README.md": "~~~bash\nbun ci\nbun run ci\n~~~\n",
+        }
+    )
+
+    (finding,) = findings_for(run_scan(root), "TL201")
+    assert "bun run ci" in finding.message
+
+
 def test_tr206_undefined_extra(make_repo, run_scan):
     root = make_repo(
         {

@@ -265,7 +265,7 @@ INSTALLERS = {
     "npm": {"install", "i", "ci", "add"},
     "yarn": {"install", ""},
     "pnpm": {"install", "i"},
-    "bun": {"install", "i"},
+    "bun": {"install", "i", "ci"},
 }
 
 Status = Literal["verified", "broken", "unverified"]
@@ -404,27 +404,24 @@ class CommandVerifier:
             "docker-compose.yml",
             "docker-compose.yaml",
         ]
-        found = []
-        services: dict[str, set[str]] = {}
-        for c in candidates:
-            rel = normalize(posixpath.join(cwd, c)) if cwd else normalize(c)
-            for cf in self.ctx.compose_files:
-                if cf.path == rel:
-                    found.append(rel)
-                    services[rel] = set(cf.services)
-            if not files and found:
-                break
-        # docker compose merges docker-compose.override.yml automatically
-        if not files and found:
-            override = (
-                normalize(posixpath.join(cwd, "docker-compose.override.yml"))
-                if cwd
-                else "docker-compose.override.yml"
-            )
-            for cf in self.ctx.compose_files:
-                if cf.path == override:
-                    services[override] = set(cf.services)
-        return (found, services) if found else None
+        by_path = {cf.path: cf for cf in self.ctx.compose_files}
+        paths = (normalize(posixpath.join(cwd, name)) for name in candidates)
+        found = [path for path in paths if path in by_path]
+        if not found:
+            return None
+        if not files:
+            found = found[:1]
+            for name in (
+                "compose.override.yml",
+                "compose.override.yaml",
+                "docker-compose.override.yml",
+                "docker-compose.override.yaml",
+            ):
+                override = normalize(posixpath.join(cwd, name))
+                if override in by_path:
+                    found.append(override)
+                    break
+        return found, {path: set(by_path[path].services) for path in found}
 
     # ---------------------------------------------------------------- dispatch
     def verify(self, argv: list[str], state: ShellState, origin: str = "docs") -> Verdict:
@@ -936,7 +933,7 @@ class CommandVerifier:
         is_install = (
             (pm == "npm" and sub in ("install", "i", "ci") and len(pos) == 1)
             or (pm == "yarn" and sub in ("", "install") and len(pos) <= 1)
-            or (pm in ("pnpm", "bun") and sub in ("install", "i") and len(pos) == 1)
+            or (pm in ("pnpm", "bun") and sub in INSTALLERS[pm] and len(pos) == 1)
         )
         if is_install:
             if state.cwd is None:
