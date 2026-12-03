@@ -342,7 +342,8 @@ class CommandVerifier:
     def resolve(self, path: str, state: ShellState) -> str | None:
         if (
             state.cwd is None
-            or path.startswith(("/", "~", "$"))
+            or has_placeholder(path)
+            or path.startswith("/")
             or re.match(r"^[A-Za-z]:[\\/]", path)
         ):
             return None
@@ -350,8 +351,6 @@ class CommandVerifier:
 
     def file_status(self, path: str, state: ShellState) -> bool | None:
         """True exists, False missing, None cannot tell."""
-        if has_placeholder(path):
-            return None
         rel = self.resolve(path, state)
         if rel is None:
             return None
@@ -1115,6 +1114,8 @@ class CommandVerifier:
             return _unv("unknown working directory")
         mk: Makefile | None
         if mk_file:
+            if has_placeholder(mk_file):
+                return _unv("Makefile path contains a placeholder")
             rel = normalize(posixpath.join(d, mk_file)) if d else normalize(mk_file)
             mk = next((m for m in self.ctx.makefiles if m.path == rel), None)
             if mk is None:
@@ -1458,12 +1459,13 @@ def problem_to_finding(
         and path.lower().startswith(".github/")
     ):
         sev = Severity.MEDIUM
+    display = raw.replace(PLACEHOLDER, "<value>")
     return finding(
         problem.rule,
         fingerprint=f"{origin}|{path}|{raw}|{problem.key}",
         title=problem.rule.title,
-        message=f"`{path}` {origin_label} `{raw}`, but {problem.detail}.",
-        evidence=[ev(ctx, path, line, f"{origin_label} `{raw}`"), *problem.extra],
+        message=f"`{path}` {origin_label} `{display}`, but {problem.detail}.",
+        evidence=[ev(ctx, path, line, f"{origin_label} `{display}`"), *problem.extra],
         fix=problem.fix,
         edits=edits,
         severity=sev,

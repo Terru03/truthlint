@@ -196,6 +196,40 @@ def test_make_recipe_after_define_is_still_checked(make_repo, run_scan):
     assert "missing.py" in missing_script.message
 
 
+def test_make_variable_paths_are_unverified(make_repo, run_scan):
+    root = make_repo(
+        {
+            "Makefile": (
+                "BUILDDIR = _build\n"
+                "pdf:\n\tmake -C $(BUILDDIR)/latex all-pdf\n"
+                "help:\n\tmake -f $(MAKEFILE_LIST) all\n"
+            ),
+            ".github/workflows/ci.yml": """
+              on: push
+              jobs:
+                build:
+                  runs-on: ubuntu-latest
+                  strategy:
+                    matrix:
+                      makefile: [Makefile]
+                  steps:
+                    - run: make -f ${{ matrix.makefile }} all
+            """,
+        }
+    )
+
+    assert findings_for(run_scan(root), "TL203") == []
+
+
+def test_make_reports_concrete_missing_file_with_variable_options(make_repo, run_scan):
+    root = make_repo({"Makefile": "build:\n\tmake -f missing.mk all LABEL=$(LABEL)\n"})
+
+    (missing,) = findings_for(run_scan(root), "TL203")
+    assert "Makefile `missing.mk` does not exist" in missing.message
+    assert "LABEL=<value>" in missing.message
+    assert "PLACEHOLDER" not in missing.message
+
+
 def test_tr203_missing_script_and_close_match(make_repo, run_scan):
     root = make_repo({"scripts/seed.py": "", "README.md": "```bash\npython scripts/sed.py\n```\n"})
     (f,) = findings_for(run_scan(root), "TL203")
