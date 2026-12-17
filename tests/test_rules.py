@@ -21,6 +21,44 @@ test = ["pytest"]
 # ------------------------------------------------------------------ runtime
 
 
+@pytest.mark.parametrize("filename", ["mise.toml", ".mise.toml"])
+def test_mise_runtime_pins_cite_tools_lines(make_repo, run_scan, filename):
+    root = make_repo(
+        {
+            "pyproject.toml": PYPROJECT,
+            "package.json": '{"engines": {"node": ">=20"}}',
+            filename: '[env]\npython = "3.12"\n[tools]\npython = "3.9"\nnode = "18.1.0"\n',
+        }
+    )
+    result = run_scan(root)
+    for rule, line in (("TL101", 4), ("TL102", 5)):
+        (finding,) = findings_for(result, rule)
+        assert any(
+            e.location.path == filename and e.location.line == line for e in finding.evidence
+        )
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[tools]\npython = "3.10"\nnode = "20"',
+        '[tools]\npython = "latest"\nnode = "lts"',
+        '[tools]\npython = ["3.8"]\nnode = "18.x"',
+        '[tools]\npython = "3.8"\ninvalid = [',
+        'tools = "3.8"',
+    ],
+)
+def test_mise_matching_or_unsupported_pins(make_repo, run_scan, config):
+    root = make_repo(
+        {
+            "pyproject.toml": PYPROJECT,
+            "package.json": '{"engines": {"node": ">=20"}}',
+            "mise.toml": config,
+        }
+    )
+    assert {"TL101", "TL102"}.isdisjoint(rule_ids(run_scan(root)))
+
+
 def test_tr101_readme_claims_lower_python(make_repo, run_scan):
     root = make_repo(
         {

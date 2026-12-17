@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ..context import RepoContext
 from ..models import Category, Confidence, Finding, Severity, TextEdit
 from ..parsers.dockerfile import image_tag
+from ..parsers.lines import toml_key_line
 from ..parsers.markdown import MarkdownDoc
 from ..parsers.versions import NodeRange, PySpec, fmt_minor, parse_numeric
 from .base import Check, RuleInfo, ev, finding, register
@@ -176,6 +178,21 @@ def _pin_claims(ctx: RepoContext, runtime: str) -> list[Claim]:
                     claims.append(
                         Claim(".tool-versions", "exact", ".tool-versions", i, v, line.strip())
                     )
+    for name in ("mise.toml", ".mise.toml"):
+        text = ctx.read(name) if ctx.exists(name) else None
+        if not text:
+            continue
+        try:
+            tools = tomllib.loads(text).get("tools")
+        except tomllib.TOMLDecodeError:
+            continue
+        raw = tools.get(runtime) if isinstance(tools, dict) else None
+        if isinstance(raw, str) and re.fullmatch(r"v?[0-9]+(?:\.[0-9]+){0,2}", raw):
+            v = parse_numeric(raw)
+            if v:
+                claims.append(
+                    Claim(name, "exact", name, toml_key_line(text, "tools", runtime), v, raw)
+                )
     if runtime == "python" and ctx.exists("runtime.txt"):
         got = _first_line(ctx.read("runtime.txt"))
         if got and got[0].lower().startswith("python-"):
