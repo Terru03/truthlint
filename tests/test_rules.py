@@ -582,6 +582,22 @@ def test_tl203_guard_does_not_hide_unrelated_missing_path(make_repo, run_scan, c
     assert "scripts/setup.sh" in missing.message
 
 
+def test_tl203_gitlab_inherited_script_cites_template(make_repo, run_scan):
+    root = make_repo(
+        {
+            ".gitlab-ci.yml": (
+                ".base:\n  script:\n    - echo ready\n\n    - bash scripts/missing.sh\n"
+                "build:\n  extends: .base\n"
+            )
+        }
+    )
+    (missing,) = findings_for(run_scan(root), "TL203")
+    assert "scripts/missing.sh" in missing.message
+    assert any(
+        e.location.path == ".gitlab-ci.yml" and e.location.line == 5 for e in missing.evidence
+    )
+
+
 def test_tl203_guarded_documented_command_is_unverified(make_repo, run_scan):
     root = make_repo(
         {

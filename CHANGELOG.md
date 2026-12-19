@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- GitLab CI scans now follow local `extends`, inherit job defaults and check `after_script`.
+  Findings point to the command in the job or template that defines it.
 - TL105 reports Go toolchain versions selected by Docker and GitHub Actions that are below the minimum in the root `go.mod`.
 - TL101 and TL102 now check Python and Node versions pinned in the `[tools]` table of
   `mise.toml` and `.mise.toml` at the repository root.

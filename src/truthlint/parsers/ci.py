@@ -188,6 +188,53 @@ def _image_claim(cfg: CIConfig, image: str, path: str, line: int | None, via: st
         cfg.runtime_claims.append(CIRuntimeClaim(m.group(1), m.group(2), path, line, via))
 
 
+_GITLAB_GLOBALS = {
+    "default",
+    "include",
+    "stages",
+    "variables",
+    "workflow",
+    "spec",
+    "image",
+    "services",
+    "cache",
+    "before_script",
+    "after_script",
+}
+_GITLAB_SCRIPTS = ("before_script", "script", "after_script")
+
+
+def _gitlab_sources(jobs: dict, name: str, defaults: Any) -> dict[str, dict]:
+    """Keep the original mapping for each field so evidence points at its definition."""
+    sources: dict[str, dict] = {}
+    pending = [name]
+    seen = set()
+    inherit = None
+    while pending:
+        current = pending.pop()
+        if current in seen or current not in jobs:
+            continue
+        seen.add(current)
+        job = jobs[current]
+        for key in ("image", *_GITLAB_SCRIPTS):
+            if key in job:
+                sources.setdefault(key, job)
+        policy = job.get("inherit")
+        if inherit is None and isinstance(policy, dict):
+            inherit = policy.get("default")
+        # LIFO visits the last parent first. Script arrays replace earlier arrays.
+        parents = job.get("extends")
+        if isinstance(parents, str):
+            pending.append(parents)
+        elif isinstance(parents, list):
+            pending.extend(p for p in parents if isinstance(p, str))
+    if isinstance(defaults, dict) and inherit is not False:
+        for key in ("image", "before_script", "after_script"):
+            if key in defaults and (not isinstance(inherit, list) or key in inherit):
+                sources.setdefault(key, defaults)
+    return sources
+
+
 def parse_gitlab_ci(text: str, path: str) -> CIConfig:
     cfg = CIConfig(path, "gitlab-ci")
     try:
@@ -199,29 +246,39 @@ def parse_gitlab_ci(text: str, path: str) -> CIConfig:
         return cfg
     if isinstance(data.get("image"), str):
         _image_claim(cfg, data["image"], path, yamlx.value_line(data, "image"), "default image")
-    for job_name, job in yamlx.items(data):
-        if not isinstance(job, dict) or str(job_name).startswith("."):
+    jobs = {
+        name: job
+        for name, job in yamlx.items(data)
+        if isinstance(name, str) and name not in _GITLAB_GLOBALS and isinstance(job, dict)
+    }
+    for job_name in jobs:
+        if job_name.startswith("."):
             continue
-        img = job.get("image")
+        sources = _gitlab_sources(jobs, job_name, data.get("default"))
+        image_source = sources.get("image", {})
+        img = image_source.get("image")
         if isinstance(img, str):
-            _image_claim(cfg, img, path, yamlx.value_line(job, "image"), f"{job_name} image")
-        for key in ("before_script", "script"):
-            script = job.get(key)
-            if isinstance(script, str):
-                script = [script]
-            if not isinstance(script, list):
+            _image_claim(
+                cfg, img, path, yamlx.value_line(image_source, "image"), f"{job_name} image"
+            )
+        for key in _GITLAB_SCRIPTS:
+            if key not in sources:
                 continue
-            base = yamlx.value_line(job, key)
-            for idx, line in enumerate(script):
+            source = sources[key]
+            script = source[key]
+            base = yamlx.value_line(source, key)
+            for idx, line in enumerate(script if isinstance(script, list) else [script]):
                 if isinstance(line, str):
                     cfg.steps.append(
                         CIStep(
                             path,
-                            str(job_name),
+                            job_name,
                             None,
                             None,
                             line,
-                            base + idx if base else None,
+                            yamlx.value_line(source, (key, idx))
+                            if isinstance(script, list)
+                            else base,
                             {},
                             {},
                             None,

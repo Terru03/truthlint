@@ -1,7 +1,8 @@
 """Safe YAML loading that keeps line numbers.
 
 Mappings get two hidden keys: ``__line__`` (line of the mapping) and
-``__lines__`` ({key: (value_line, is_block_scalar)}). Only ``yaml.SafeLoader``
+``__lines__`` ({key: (value_line, is_block_scalar)}). Sequence entries use
+``(key, index)`` for their own locations. Only ``yaml.SafeLoader``
 constructors are used, so no arbitrary objects can be instantiated.
 """
 
@@ -28,6 +29,10 @@ def _construct_mapping(loader: _LineLoader, node: yaml.MappingNode, deep: bool =
             continue
         block = isinstance(value_node, yaml.ScalarNode) and value_node.style in ("|", ">")
         lines[key] = (value_node.start_mark.line + 1, block)
+        if isinstance(value_node, yaml.SequenceNode):
+            for index, item in enumerate(value_node.value):
+                if isinstance(item, yaml.ScalarNode):
+                    lines[key, index] = (item.start_mark.line + 1, item.style in ("|", ">"))
     mapping["__line__"] = node.start_mark.line + 1
     mapping["__lines__"] = lines
     return mapping
