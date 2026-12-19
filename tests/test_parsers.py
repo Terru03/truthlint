@@ -94,6 +94,80 @@ def test_gitlab_cycle_and_missing_parent_keep_local_script():
     assert [(s.job, s.run) for s in cfg.steps] == [("test", "echo here")]
 
 
+def test_gitlab_unresolved_parents_do_not_imply_default_scripts():
+    cfg = parse_gitlab_ci(
+        "default:\n  before_script: echo default\n"
+        ".a:\n  extends: .b\n  script: echo a\n"
+        ".b:\n  extends: .a\n  script: echo b\n"
+        "cycle:\n  extends: .a\n  script: echo cycle\n"
+        "external:\n  extends: .from-include\n  script: echo external\n"
+        "regular:\n  script: echo regular\n",
+        ".gitlab-ci.yml",
+    )
+    assert [(s.job, s.run) for s in cfg.steps] == [
+        ("cycle", "echo cycle"),
+        ("external", "echo external"),
+        ("regular", "echo default"),
+        ("regular", "echo regular"),
+    ]
+
+
+def test_gitlab_nested_script_aliases_keep_original_lines():
+    cfg = parse_gitlab_ci(
+        ".template:\n"
+        "  script: &commands\n"
+        "    - echo first\n"
+        "    # comment\n"
+        "    - |\n"
+        "      echo second\n"
+        ".parent:\n"
+        "  script:\n"
+        "    - *commands\n"
+        "    - echo third\n"
+        "job:\n"
+        "  extends: .parent\n",
+        ".gitlab-ci.yml",
+    )
+    assert [(s.job, s.run, s.run_line) for s in cfg.steps] == [
+        ("job", "echo first", 3),
+        ("job", "echo second\n", 6),
+        ("job", "echo third", 10),
+    ]
+
+
+def test_gitlab_inheritance_depth_limit():
+    templates = ".parent0:\n  script: echo inherited\n"
+    templates += "".join(f".parent{i}:\n  extends: .parent{i - 1}\n" for i in range(1, 12))
+    cfg = parse_gitlab_ci(
+        templates + "valid:\n  extends: .parent10\n" + "too-deep:\n  extends: .parent11\n",
+        ".gitlab-ci.yml",
+    )
+    assert [(s.job, s.run) for s in cfg.steps] == [("valid", "echo inherited")]
+
+
+def test_gitlab_expansion_budget_limits_aliased_jobs(monkeypatch):
+    from truthlint.parsers import ci
+
+    monkeypatch.setattr(ci, "_GITLAB_MAX_ITEMS", 12, raising=False)
+    text = ".template:\n  script: [echo first, echo second, echo third]\n"
+    text += "".join(f"job{i}:\n  extends: .template\n" for i in range(20))
+    cfg = parse_gitlab_ci(text, ".gitlab-ci.yml")
+    assert len(cfg.steps) < 12
+    assert cfg.error and "expansion limit" in cfg.error
+
+
+def test_gitlab_expansion_budget_limits_repeated_command_text(monkeypatch):
+    from truthlint.parsers import ci
+
+    monkeypatch.setattr(ci, "_GITLAB_MAX_SCRIPT_CHARS", 20, raising=False)
+    cfg = parse_gitlab_ci(
+        ".template:\n  script: echo a-very-long-command\njob:\n  extends: .template\n",
+        ".gitlab-ci.yml",
+    )
+    assert cfg.steps == []
+    assert cfg.error and "expansion limit" in cfg.error
+
+
 # ------------------------------------------------------------------ ignore
 
 

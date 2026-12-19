@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,6 +22,8 @@ class CIStep:
     with_lines: dict[str, int | None]
     working_directory: str | None
     line: int | None
+    continues_shell: bool = False
+    cwd_unknown: bool = False
 
 
 @dataclass
@@ -188,12 +191,17 @@ def _image_claim(cfg: CIConfig, image: str, path: str, line: int | None, via: st
         cfg.runtime_claims.append(CIRuntimeClaim(m.group(1), m.group(2), path, line, via))
 
 
-_GITLAB_GLOBALS = {
+_GITLAB_SCRIPT_KEYS = ("before_script", "script", "after_script")
+_GITLAB_MAX_ITEMS = 50_000
+_GITLAB_MAX_SCRIPT_CHARS = 5_000_000
+_GITLAB_EXPANSION_LIMIT = "GitLab CI expansion limit reached; some jobs or commands were skipped"
+_GITLAB_GLOBAL_KEYS = {
     "default",
     "include",
     "stages",
-    "variables",
+    "types",
     "workflow",
+    "variables",
     "spec",
     "image",
     "services",
@@ -201,38 +209,97 @@ _GITLAB_GLOBALS = {
     "before_script",
     "after_script",
 }
-_GITLAB_SCRIPTS = ("before_script", "script", "after_script")
 
 
-def _gitlab_sources(jobs: dict, name: str, defaults: Any) -> dict[str, dict]:
-    """Keep the original mapping for each field so evidence points at its definition."""
-    sources: dict[str, dict] = {}
-    pending = [name]
-    seen = set()
-    inherit = None
-    while pending:
-        current = pending.pop()
-        if current in seen or current not in jobs:
-            continue
-        seen.add(current)
-        job = jobs[current]
-        for key in ("image", *_GITLAB_SCRIPTS):
-            if key in job:
-                sources.setdefault(key, job)
-        policy = job.get("inherit")
-        if inherit is None and isinstance(policy, dict):
-            inherit = policy.get("default")
-        # LIFO visits the last parent first. Script arrays replace earlier arrays.
-        parents = job.get("extends")
-        if isinstance(parents, str):
-            pending.append(parents)
-        elif isinstance(parents, list):
-            pending.extend(p for p in parents if isinstance(p, str))
-    if isinstance(defaults, dict) and inherit is not False:
-        for key in ("image", "before_script", "after_script"):
-            if key in defaults and (not isinstance(inherit, list) or key in inherit):
-                sources.setdefault(key, defaults)
+@dataclass
+class _GitLabBudget:
+    items: int
+    chars: int
+    exhausted: bool = False
+
+    def take(self, items: int = 1, chars: int = 0) -> bool:
+        self.items -= items
+        self.chars -= chars
+        self.exhausted = self.items < 0 or self.chars < 0
+        return not self.exhausted
+
+
+def _gitlab_sources(job: dict) -> dict[str, dict]:
+    # Keep the original mapping for each value so inherited commands retain their
+    # source lines. Script arrays and image values replace the parent's values.
+    sources = {key: job for key in (*_GITLAB_SCRIPT_KEYS, "image", "trigger") if key in job}
+    if "inherit" in job:
+        inherit = job["inherit"]
+        # The default subkey is deep-merged independently from inherit:variables.
+        if not isinstance(inherit, dict) or "default" in inherit:
+            sources["inherit"] = job
     return sources
+
+
+def _gitlab_resolve_job(
+    jobs: dict[str, dict],
+    name: str,
+    cache: dict[tuple[str, int], dict[str, dict]],
+    budget: _GitLabBudget,
+    ancestors: tuple[str, ...] = (),
+) -> dict[str, dict] | None:
+    # GitLab supports at most eleven inheritance levels.
+    if name not in jobs or name in ancestors or len(ancestors) > 11:
+        return None
+    if not budget.take():
+        return None
+    cache_key = (name, len(ancestors))
+    if cache_key in cache:
+        return cache[cache_key]
+    job = jobs[name]
+    parents = job.get("extends", [])
+    if isinstance(parents, str):
+        parents = [parents]
+    if not isinstance(parents, list):
+        return None
+    if not budget.take(len(parents)) or not all(isinstance(parent, str) for parent in parents):
+        return None
+    sources: dict[str, dict] = {}
+    for parent in parents:
+        inherited = _gitlab_resolve_job(jobs, parent, cache, budget, (*ancestors, name))
+        if inherited is None:
+            return None
+        sources.update(inherited)
+    sources.update(_gitlab_sources(job))
+    cache[cache_key] = sources
+    return sources
+
+
+def _gitlab_inherits_default(sources: dict[str, dict], key: str) -> bool:
+    source = sources.get("inherit")
+    if source is None:
+        return True
+    inherit = source["inherit"]
+    if not isinstance(inherit, dict):
+        return False
+    policy = inherit.get("default", True)
+    return policy is True or (isinstance(policy, list) and key in policy)
+
+
+def _gitlab_script_commands(
+    value: Any,
+    line: int | None,
+    budget: _GitLabBudget,
+    ancestors: tuple[int, ...] = (),
+) -> Iterator[tuple[str, int | None]]:
+    # GitLab accepts nested script arrays up to ten levels. The global budget
+    # also bounds repeated alias expansion and the work of the command verifier.
+    if not budget.take(chars=len(value) if isinstance(value, str) else 0):
+        return
+    if isinstance(value, str):
+        yield value, line
+    elif isinstance(value, list) and len(ancestors) < 10 and id(value) not in ancestors:
+        for idx, item in enumerate(value):
+            yield from _gitlab_script_commands(
+                item, yamlx.sequence_line(value, idx) or line, budget, (*ancestors, id(value))
+            )
+            if budget.exhausted:
+                return
 
 
 def parse_gitlab_ci(text: str, path: str) -> CIConfig:
@@ -247,42 +314,72 @@ def parse_gitlab_ci(text: str, path: str) -> CIConfig:
     if isinstance(data.get("image"), str):
         _image_claim(cfg, data["image"], path, yamlx.value_line(data, "image"), "default image")
     jobs = {
-        name: job
+        str(name): job
         for name, job in yamlx.items(data)
-        if isinstance(name, str) and name not in _GITLAB_GLOBALS and isinstance(job, dict)
+        if isinstance(job, dict) and name not in _GITLAB_GLOBAL_KEYS
     }
-    for job_name in jobs:
+    defaults = data.get("default")
+    defaults = defaults if isinstance(defaults, dict) else {}
+    cache: dict[tuple[str, int], dict[str, dict]] = {}
+    budget = _GitLabBudget(_GITLAB_MAX_ITEMS, _GITLAB_MAX_SCRIPT_CHARS)
+    image_sources: set[int] = set()
+    for job_name, job in jobs.items():
         if job_name.startswith("."):
             continue
-        sources = _gitlab_sources(jobs, job_name, data.get("default"))
+        resolved = _gitlab_resolve_job(jobs, job_name, cache, budget)
+        if budget.exhausted:
+            cfg.error = _GITLAB_EXPANSION_LIMIT
+            return cfg
+        if resolved is None:
+            # Missing included templates and invalid inheritance cannot establish
+            # defaults or parent values. Still check explicitly written commands.
+            sources = _gitlab_sources(job)
+        else:
+            sources = dict(resolved)
+            if "trigger" not in sources:
+                for key in ("before_script", "after_script", "image"):
+                    if (
+                        key not in sources
+                        and key in defaults
+                        and _gitlab_inherits_default(sources, key)
+                    ):
+                        sources[key] = defaults
         image_source = sources.get("image", {})
         img = image_source.get("image")
-        if isinstance(img, str):
-            _image_claim(
-                cfg, img, path, yamlx.value_line(image_source, "image"), f"{job_name} image"
-            )
-        for key in _GITLAB_SCRIPTS:
-            if key not in sources:
+        if isinstance(img, str) and id(image_source) not in image_sources:
+            via = "default image" if image_source is defaults else f"{job_name} image"
+            _image_claim(cfg, img, path, yamlx.value_line(image_source, "image"), via)
+            image_sources.add(id(image_source))
+        continues_shell = False
+        cwd_unknown = resolved is None and "before_script" not in sources
+        for key in _GITLAB_SCRIPT_KEYS:
+            if key == "after_script":
+                continues_shell = False
+                cwd_unknown = False
+            source = sources.get(key, {})
+            if key not in source:
                 continue
-            source = sources[key]
-            script = source[key]
-            base = yamlx.value_line(source, key)
-            for idx, line in enumerate(script if isinstance(script, list) else [script]):
-                if isinstance(line, str):
-                    cfg.steps.append(
-                        CIStep(
-                            path,
-                            job_name,
-                            None,
-                            None,
-                            line,
-                            yamlx.value_line(source, (key, idx))
-                            if isinstance(script, list)
-                            else base,
-                            {},
-                            {},
-                            None,
-                            base,
-                        )
+            for command, line in _gitlab_script_commands(
+                source[key], yamlx.value_line(source, key), budget
+            ):
+                cfg.steps.append(
+                    CIStep(
+                        path,
+                        str(job_name),
+                        None,
+                        None,
+                        command,
+                        line,
+                        {},
+                        {},
+                        None,
+                        line,
+                        continues_shell=continues_shell,
+                        cwd_unknown=cwd_unknown,
                     )
+                )
+                continues_shell = continues_shell or bool(command)
+            if budget.exhausted:
+                cfg.error = _GITLAB_EXPANSION_LIMIT
+                return cfg
     return cfg
